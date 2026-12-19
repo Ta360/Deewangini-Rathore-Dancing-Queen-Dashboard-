@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dancer Queen Deevangini Rathore Indian Lady</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="config.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+
+  <!-- ============ LOGIN PAGE ============ -->
+  <section id="loginView" class="login" hidden>
+    <div class="theme-switch login-theme" role="group" aria-label="Theme">
+      <button type="button" data-theme-set="light">☀️ Day</button>
+      <button type="button" data-theme-set="dark">🌙 Night</button>
+    </div>
+    <div class="login-card">
+      <div class="crown">👑</div>
+      <h1>Dancer Queen<br><span>Deevangini Rathore</span></h1>
+      <p class="subtitle">Indian Lady · Media Dashboard</p>
+      <p class="muted">Sign in with your Google account to open the dashboard.</p>
+      <div id="gBtn" class="g-btn"></div>
+      <div id="setupNote" class="setup-note" hidden>
+        <strong>Google login is not configured yet.</strong>
+        Add your Google OAuth Client ID in <code>config.js</code> (steps are in README.md).
+      </div>
+      <button id="previewBtn" class="btn ghost" type="button" hidden>Continue in local preview mode</button>
+    </div>
+  </section>
+
+  <!-- ============ DASHBOARD ============ -->
+  <section id="appView" class="app" hidden>
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-icon">👑</span>
+        <div>
+          <div class="brand-title">Dancer Queen</div>
+          <div class="brand-sub">Deevangini Rathore</div>
+        </div>
+      </div>
+      <nav>
+        <button class="nav-item active" data-view="overview">📊 Overview</button>
+        <button class="nav-item" data-view="photos">📷 Photos <span class="badge" id="navCount-photos">0</span></button>
+        <button class="nav-item" data-view="videos">🎬 Dancing Queen Videos Deevangini Rathore <span class="badge" id="navCount-videos">0</span></button>
+      </nav>
+      <div class="panel theme-panel">
+        <div class="panel-label">Appearance</div>
+        <div class="theme-switch" role="group" aria-label="Theme">
+          <button type="button" data-theme-set="light">☀️ Day</button>
+          <button type="button" data-theme-set="dark">🌙 Night</button>
+        </div>
+      </div>
+      <div class="panel storage">
+        <div class="panel-label">Storage used</div>
+        <div class="meter"><div id="storageBar"></div></div>
+        <div id="storageText" class="muted small">—</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 class="page-title">Dancer Queen Deevangini Rathore Indian Lady</h1>
+          <div id="pageSub" class="muted">Overview</div>
+        </div>
+        <div class="topbar-right">
+          <button id="browseBtn" class="btn primary" type="button">📁 Browse &amp; Upload</button>
+          <div class="user">
+            <img id="userPic" alt="" />
+            <div>
+              <div id="userName" class="user-name"></div>
+              <div id="userEmail" class="muted small"></div>
+            </div>
+            <button id="logoutBtn" class="btn ghost small" type="button">Sign out</button>
+          </div>
+        </div>
+      </header>
+
+      <input id="fileInput" type="file" multiple accept="image/*,video/*" hidden />
+
+      <div id="dropZone" class="dropzone">
+        <div>⬆️ Drag &amp; drop photos or videos here, or <button class="link" id="dropBrowse" type="button">browse</button>.
+          Photos go to <b>Photos</b>, videos go to <b>Dancing Queen Videos Deevangini Rathore</b> automatically.</div>
+        <div id="progress" class="progress" hidden>
+          <div class="progress-bar"><div id="progressFill"></div></div>
+          <div id="progressText" class="small"></div>
+        </div>
+      </div>
+
+      <!-- Overview -->
+      <div id="view-overview" class="view">
+        <div class="folders">
+          <button class="folder-card" data-open="photos" style="--c:var(--photos)">
+            <div class="folder-icon">📁</div>
+            <div class="folder-name">Photos</div>
+            <div class="folder-meta"><span id="count-photos">0</span> <span id="unit-photos">files</span> · <span id="size-photos">0 B</span></div>
+            <div class="folder-meta small" id="last-photos">Never opened</div>
+          </button>
+          <button class="folder-card" data-open="videos" style="--c:var(--videos)">
+            <div class="folder-icon">📁</div>
+            <div class="folder-name">Dancing Queen Videos Deevangini Rathore</div>
+            <div class="folder-meta"><span id="count-videos">0</span> <span id="unit-videos">files</span> · <span id="size-videos">0 B</span></div>
+            <div class="folder-meta small" id="last-videos">Never opened</div>
+          </button>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Folder access activity</h2>
+            <div class="seg" id="rangeSeg">
+              <button data-range="day" class="active">Date-wise</button>
+              <button data-range="hour">Time-wise</button>
+              <button data-range="month">Month-wise</button>
+            </div>
+          </div>
+          <p class="muted small" id="chartHint"></p>
+          <div class="chart-row">
+            <div class="chart-box big"><canvas id="activityChart"></canvas></div>
+            <div class="chart-box small-box"><canvas id="shareChart"></canvas></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>🎬 Most played videos</h2>
+            <div class="seg" id="playSeg">
+              <button data-prange="date" class="active">Date-wise</button>
+              <button data-prange="weekday">Day-wise</button>
+            </div>
+          </div>
+          <p class="muted small" id="playHint"></p>
+          <div class="chart-row">
+            <div class="chart-box big"><canvas id="playChart"></canvas></div>
+            <ol id="playRank" class="rank"></ol>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Access log</h2>
+            <select id="logFilter">
+              <option value="all">All folders</option>
+              <option value="photos">Photos</option>
+              <option value="videos">Dancing Queen Videos Deevangini Rathore</option>
+            </select>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Folder</th><th>Action</th><th>File</th><th>Date</th><th>Time</th><th>Month</th></tr></thead>
+              <tbody id="logBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Folder views -->
+      <div id="view-folder" class="view" hidden>
+        <div class="card">
+          <div class="card-head">
+            <h2 id="folderTitle"></h2>
+            <button id="folderBrowse" class="btn primary small" type="button">📁 Browse</button>
+          </div>
+          <div id="grid" class="grid"></div>
+          <p id="emptyMsg" class="muted empty" hidden>This folder is empty. Click <b>Browse</b> to upload from your computer.</p>
+        </div>
+      </div>
+    </main>
+  </section>
+
+  <!-- Viewer -->
+  <dialog id="viewer">
+    <div class="viewer-head">
+      <span id="viewerName"></span>
+      <div>
+        <button id="viewerDelete" class="btn ghost small danger" type="button">Delete</button>
+        <button id="viewerClose" class="btn ghost small" type="button">✕</button>
+      </div>
+    </div>
+    <div id="viewerBody" class="viewer-body"></div>
+  </dialog>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
