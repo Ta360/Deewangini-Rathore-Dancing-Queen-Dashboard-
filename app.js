@@ -5,8 +5,9 @@
     photos: { name: "Photos", cssVar: "--photos" },
     videos: { name: "Dancing Queen Videos Deevangini Rathore", cssVar: "--videos" },
   };
-  const IMAGE_EXT = ["jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif", "svg"];
-  const VIDEO_EXT = ["mp4", "mov", "m4v", "webm", "mkv", "avi", "wmv", "3gp", "mpeg", "mpg"];
+  const IMAGE_EXT = ["jpg", "jpeg", "jfif", "pjpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif", "svg", "tif", "tiff", "ico"];
+  const VIDEO_EXT = ["mp4", "m4v", "mov", "qt", "webm", "mkv", "avi", "wmv", "asf", "3gp", "3g2", "mpeg", "mpg", "mpe", "m2v",
+    "mts", "m2ts", "ts", "mod", "tod", "vob", "flv", "f4v", "ogv", "mxf", "divx", "rm", "rmvb", "hevc", "h264", "h265", "dv"];
   const ACTION_LABEL = { open: "Opened folder", upload: "Uploaded", view: "Viewed", play: "Played", delete: "Deleted" };
   const PLAY_COLORS = ["--pink", "--blue", "--orange"];
   const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -71,6 +72,14 @@
   }
   const P = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   const store = (name, mode = "readonly") => db.transaction(name, mode).objectStore(name);
+  // Resolves only once the data is really written (the transaction committed), not just queued.
+  const putCommitted = (name, value) => new Promise((res, rej) => {
+    const tx = db.transaction(name, "readwrite");
+    tx.objectStore(name).put(value);
+    tx.oncomplete = () => res();
+    tx.onerror = () => rej(tx.error);
+    tx.onabort = () => rej(tx.error || new Error("Saving was cancelled by the browser"));
+  });
   const getAll = (name) => P(store(name).index("owner").getAll(user.email));
 
   async function logAccess(folder, action, file = "") {
@@ -372,6 +381,13 @@
         refreshStats();
       });
       video.addEventListener("ended", () => (counted = false));
+      // Some formats (.avi, .mts, .flv, .wmv…) are saved fine but browsers can't play them.
+      video.addEventListener("error", () => {
+        $("#viewerBody").innerHTML = `<div class="unplayable">
+          <p><b>This video is saved, but your browser can't play the "${esc(f.name.split(".").pop().toUpperCase())}" format.</b></p>
+          <p class="muted small">Download it and open it in a video player such as VLC, or convert it to MP4 and upload that.</p>
+          <a class="btn primary" href="${url}" download="${esc(f.name)}">⬇ Download ${esc(f.name)}</a></div>`;
+      });
     }
     await logAccess(f.folder, "view", f.name);
     refreshStats();
@@ -402,58 +418,105 @@
   ["dragleave", "drop"].forEach((e) => document.addEventListener(e, (ev) => { ev.preventDefault(); if (e === "drop" || !ev.relatedTarget) dz.classList.remove("over"); }));
   document.addEventListener("drop", (ev) => { if (user && ev.dataTransfer?.files?.length) handleFiles(ev.dataTransfer.files); });
 
+  // Let the Windows/Mac file picker show every supported format, even ones the OS doesn't label as video.
+  fileInput.accept = ["image/*", "video/*", ...IMAGE_EXT.map((e) => "." + e), ...VIDEO_EXT.map((e) => "." + e)].join(",");
+
   function folderFor(file) {
-    if (file.type.startsWith("image/")) return "photos";
-    if (file.type.startsWith("video/")) return "videos";
-    const ext = file.name.split(".").pop().toLowerCase();
-    if (IMAGE_EXT.includes(ext)) return "photos";
+    // The file extension decides first: Windows often reports wrong types (e.g. .ts as a text file, .MTS as a 3D model).
+    const ext = file.name.includes(".") ? file.name.split(".").pop().toLowerCase() : "";
     if (VIDEO_EXT.includes(ext)) return "videos";
+    if (IMAGE_EXT.includes(ext)) return "photos";
+    if (file.type.startsWith("video/")) return "videos";
+    if (file.type.startsWith("image/")) return "photos";
     return null;
   }
 
+  function explainError(err, file) {
+    const name = err?.name || "";
+    if (name === "QuotaExceededError") return "Not enough browser storage space left for this file.";
+    if (name === "NotReadableError" || name === "NotFoundError" || name === "UnknownError")
+      return "The file couldn't be read. If it's in OneDrive / Google Drive, right-click it → \"Always keep on this device\", then upload again.";
+    if (file.size === 0) return "The file is empty (0 bytes).";
+    return err?.message || name || "Unknown error.";
+  }
+
+  let uploading = false;
   async function handleFiles(list) {
     const files = [...list];
     if (!files.length) return;
+    if (uploading) { toast("Please wait — the current upload is still running."); return; }
+    uploading = true;
     const existing = new Set((await getAll("files")).map((f) => f.sig));
-    const added = { photos: 0, videos: 0 };
-    let skipped = 0, dup = 0, failed = 0;
+    const results = []; // { name, size, status: added|dup|skipped|failed, folder?, reason? }
     $("#progress").hidden = false;
+    $("#uploadReport").hidden = true;
 
-    for (let i = 0; i < files.length; i++) {
-      const f = files[i];
-      $("#progressText").textContent = `Uploading ${i + 1} of ${files.length}: ${f.name}`;
-      $("#progressFill").style.width = `${(i / files.length) * 100}%`;
-      const folder = folderFor(f);
-      if (!folder) { skipped++; continue; }
-      const sig = `${f.name}|${f.size}|${f.lastModified}`;
-      if (existing.has(sig)) { dup++; continue; }
-      try {
-        await P(store("files", "readwrite").put({
-          id: uid(), owner: user.email, folder, name: f.name, type: f.type, size: f.size, sig, blob: f, addedAt: Date.now(),
-        }));
-        existing.add(sig);
-        added[folder]++;
-        await logAccess(folder, "upload", f.name);
-      } catch (err) {
-        failed++;
-        console.error(err);
-        if (err?.name === "QuotaExceededError") { toast("Browser storage is full — free some space or delete files."); break; }
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        $("#progressText").textContent = `Saving ${i + 1} of ${files.length}: ${f.name} (${fmtSize(f.size)})`;
+        $("#progressFill").style.width = `${(i / files.length) * 100}%`;
+        const folder = folderFor(f);
+        if (!folder) { results.push({ name: f.name, size: f.size, status: "skipped", reason: "Not a photo or video format." }); continue; }
+        const sig = `${f.name}|${f.size}|${f.lastModified}`;
+        if (existing.has(sig)) { results.push({ name: f.name, size: f.size, status: "dup", folder }); continue; }
+        try {
+          if (f.size === 0) throw new Error("The file is empty (0 bytes).");
+          if (navigator.storage?.estimate) {
+            const { usage = 0, quota = 0 } = await navigator.storage.estimate();
+            if (quota && f.size > quota - usage) throw Object.assign(new Error(), { name: "QuotaExceededError" });
+          }
+          await putCommitted("files", {
+            id: uid(), owner: user.email, folder, name: f.name, type: f.type, size: f.size, sig, blob: f, addedAt: Date.now(),
+          });
+          existing.add(sig);
+          results.push({ name: f.name, size: f.size, status: "added", folder });
+          await logAccess(folder, "upload", f.name);
+        } catch (err) {
+          console.error("Upload failed:", f.name, err);
+          results.push({ name: f.name, size: f.size, status: "failed", folder, reason: explainError(err, f) });
+        }
       }
+    } finally {
+      uploading = false;
+      $("#progressFill").style.width = "100%";
+      setTimeout(() => ($("#progress").hidden = true), 900);
     }
 
-    $("#progressFill").style.width = "100%";
-    setTimeout(() => ($("#progress").hidden = true), 900);
-
+    const count = (s, folder) => results.filter((r) => r.status === s && (!folder || r.folder === folder)).length;
     const parts = [];
-    if (added.photos) parts.push(`${added.photos} photo${added.photos > 1 ? "s" : ""} → Photos`);
-    if (added.videos) parts.push(`${added.videos} video${added.videos > 1 ? "s" : ""} → Dancing Queen Videos Deevangini Rathore`);
-    if (dup) parts.push(`${dup} already uploaded`);
-    if (skipped) parts.push(`${skipped} skipped (not a photo/video)`);
-    if (failed) parts.push(`${failed} failed`);
-    toast(parts.length ? `Synced: ${parts.join(" · ")}` : "Nothing uploaded.", 5000);
+    const ap = count("added", "photos"), av = count("added", "videos");
+    if (ap) parts.push(`${ap} photo${ap > 1 ? "s" : ""} → Photos`);
+    if (av) parts.push(`${av} video${av > 1 ? "s" : ""} → ${FOLDERS.videos.name}`);
+    if (count("dup")) parts.push(`${count("dup")} already uploaded`);
+    if (count("skipped")) parts.push(`${count("skipped")} skipped`);
+    if (count("failed")) parts.push(`${count("failed")} failed`);
+    toast(parts.length ? `Synced: ${parts.join(" · ")}` : "Nothing uploaded.", 6000);
+    showReport(results);
 
     if (currentView !== "overview") await renderFolder(currentView);
     await refreshStats();
+  }
+
+  // Per-file report that stays on screen, so it's clear which files did or didn't upload and why.
+  function showReport(results) {
+    const icon = { added: "✅", dup: "↩️", skipped: "⏭️", failed: "❌" };
+    const text = (r) => ({
+      added: `Saved to ${FOLDERS[r.folder].name}`,
+      dup: `Already in ${FOLDERS[r.folder].name}`,
+      skipped: r.reason,
+      failed: r.reason,
+    }[r.status]);
+    const order = { failed: 0, skipped: 1, dup: 2, added: 3 };
+    const rows = [...results].sort((a, b) => order[a.status] - order[b.status]);
+    const ok = results.filter((r) => r.status === "added").length;
+    $("#uploadReport").innerHTML = `
+      <div class="report-head"><b>Upload result: ${ok} of ${results.length} saved</b>
+        <button type="button" class="btn ghost small" id="reportClose">Hide</button></div>
+      <ul>${rows.map((r) => `<li class="r-${r.status}">${icon[r.status]} <span class="r-name" title="${esc(r.name)}">${esc(r.name)}</span>
+        <span class="muted small">${fmtSize(r.size)}</span> — <span class="small">${esc(text(r))}</span></li>`).join("")}</ul>`;
+    $("#uploadReport").hidden = false;
+    $("#reportClose").addEventListener("click", () => ($("#uploadReport").hidden = true));
   }
 
   // ---------- boot ----------

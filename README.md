@@ -17,6 +17,9 @@ Then open http://localhost:8080 in Chrome or Edge.
 ## What it does
 - **Two folders:** Photos and Dancing Queen Videos Deevangini Rathore.
 - **Browse & Upload** (or drag & drop): pick any mix of files; images go to Photos, videos go to Dancing Queen Videos Deevangini Rathore automatically. Duplicates are skipped.
+  Supports camera and older formats too (MP4, MOV, MKV, AVI, WMV, MTS/M2TS, TS, FLV, 3GP, MPG, WEBM and more).
+  After each upload, a report lists every file and whether it was saved, skipped or failed (and why).
+  Formats the browser can't play (e.g. AVI, MTS, FLV) are still saved and can be downloaded from the viewer.
 - **Graphs:** stacked bar chart of folder access, switchable Date-wise / Time-wise / Month-wise, plus a donut of total access per folder.
 - **Most played videos:** dotted line chart of the top 3 videos (pink, blue, orange), Date-wise or Day-wise.
 - **Access log:** every folder open, view, upload and delete, with folder name, date, time and month.
@@ -41,12 +44,12 @@ That address must be listed under **Authorized JavaScript origins** in the Googl
 
 The container is `nginx` serving the static files (`Dockerfile`, `nginx.conf`).
 
-**Redeploy after changing the code:**
+**Redeploy after changing the code** (use a new version tag each time; the site currently runs `v2`):
 ```powershell
-az acr build -r deevanginiacr8jzc1 -t deevangini-dashboard:v1 --platform linux/amd64 .
+az acr build -r deevanginiacr8jzc1 -t deevangini-dashboard:v3 --platform linux/amd64 .
 ```
 ```powershell
-az webapp restart -n deevangini-dashboard-wotz -g rg-deevangini-dashboard
+az webapp config container set -n deevangini-dashboard-wotz -g rg-deevangini-dashboard --container-image-name deevanginiacr8jzc1.azurecr.io/deevangini-dashboard:v3
 ```
 
 **Code backup:** a copy of every project file is stored as block blobs in the `dashboard-backup`
