@@ -118,9 +118,31 @@
     [files, activity] = await Promise.all([api("/api/files"), api("/api/activity")]);
   }
   async function logAccess(folder, action, file = "") {
-    try { activity.push(await api("/api/activity", { method: "POST", body: { folder, action, file } })); }
+    try { activity.push(await api("/api/activity", { method: "POST", body: { folder, action, file } })); markLive(); }
     catch (e) { console.warn("Could not record activity", e); }
   }
+
+  // ---------- live updates ----------
+  // The graphs re-read the activity log every 20 s (and when you return to the tab), so plays from
+  // this tab, other tabs or other devices show up without signing in again.
+  function markLive() {
+    const b = $("#liveBadge");
+    if (b) { b.textContent = `● Live · updated ${fmtTime(Date.now())}`; b.classList.remove("stale"); }
+  }
+  let liveBusy = false;
+  async function liveRefresh() {
+    if (liveBusy || !user || document.hidden || $("#appView").hidden) return;
+    liveBusy = true;
+    try {
+      const fresh = await api("/api/activity");
+      const last = (a) => (a.length ? `${a.length}|${a[a.length - 1].ts}` : "0");
+      if (last(fresh) !== last(activity)) { activity = fresh; refreshStats(); }
+      markLive();
+    } catch { const b = $("#liveBadge"); if (b) { b.textContent = "● Offline · retrying"; b.classList.add("stale"); } }
+    finally { liveBusy = false; }
+  }
+  setInterval(liveRefresh, 20000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) liveRefresh(); });
 
   // ---------- dashboard ----------
   async function enterApp() {
@@ -130,7 +152,7 @@
     $("#userEmail").textContent = user.email;
     const pic = $("#userPic");
     if (user.picture) { pic.src = user.picture; pic.referrerPolicy = "no-referrer"; } else pic.removeAttribute("src");
-    try { await loadData(); } catch (e) { toast(`Could not load your files: ${e.message}`, 8000); }
+    try { await loadData(); markLive(); } catch (e) { toast(`Could not load your files: ${e.message}`, 8000); }
     await showView("overview", false);
     checkBrowserFiles();
   }
@@ -160,6 +182,8 @@
       $(`#size-${key}`).textContent = fmtSize(list.reduce((s, f) => s + f.size, 0));
       const lastOpen = activity.filter((a) => a.folder === key && a.action === "open").pop();
       $(`#last-${key}`).textContent = lastOpen ? `Last opened ${fmtDate(lastOpen.ts)}, ${fmtTime(lastOpen.ts)}` : "Never opened";
+      const lastPlay = key === "videos" && activity.filter((a) => a.folder === key && a.action === "play").pop();
+      if (lastPlay) $(`#last-${key}`).textContent += ` · Last played: ${lastPlay.file} (${fmtDate(lastPlay.ts)}, ${fmtTime(lastPlay.ts)})`;
     }
     renderLog();
     renderCharts();
@@ -223,7 +247,7 @@
     const text = cssVar("--muted"), grid = cssVar("--grid"), surface = cssVar("--surface");
     const { labels, data } = buckets(access);
     $("#chartHint").textContent = {
-      day: "How many times each folder was opened, viewed or uploaded to — per day, last 14 days.",
+      day: "How many times each folder was opened, viewed, played or uploaded to — per day, last 14 days.",
       hour: "Activity by time of day (all time) — shows which hours you use each folder most.",
       month: "Activity per month, last 12 months.",
     }[range];
@@ -469,10 +493,11 @@
         if (!startedAt) { showFallback(); report(tap.hidden ? "stuck" : "blocked"); }
       }, 8000);
       setTimeout(() => { if (video.isConnected && !reported) report(startedAt ? "slow" : (tap.hidden ? "stuck" : "blocked")); }, 20000);
-      // count one play per viewing; a replay after the video ends counts again
+      // Count a play only once the video has really run for 1 second (not when it stays stuck at 0:00);
+      // one play per viewing, and a replay after the video ends counts again.
       let counted = false;
-      video.addEventListener("play", async () => {
-        if (counted) return;
+      video.addEventListener("timeupdate", async () => {
+        if (counted || video.currentTime < 1) return;
         counted = true;
         await logAccess(f.folder, "play", f.name);
         refreshStats();

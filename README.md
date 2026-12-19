@@ -14,6 +14,7 @@ Live: **https://deevangini-dashboard-wotz.azurewebsites.net** (Azure App Service
 - **Moves old browser files to Azure:** files saved by the earlier version (inside one browser) are offered for upload with one click.
 - **Video thumbnails:** the folder shows still images (made in the browser, stored in Azure) instead of live video players, so a video you open plays at once with sound even with many videos.
 - **Video viewer:** starts playing with sound at once; if the browser blocks that, a "Tap to play with sound" button appears; if a video has not started after 8 seconds it offers "Open in new tab" and "Download". Each viewing saves a small playback report (`media/u-<account hash>/diag/YYYY-MM.jsonl`) for troubleshooting.
+- **Live tracking:** a play is counted once a video has really played for 1 second; the graphs refresh every 20 seconds (and when you return to the tab) with a "● Live · updated" badge, and the Videos card shows the last video played.
 - **Graphs:** stacked bar chart of folder access (Date-wise / Time-wise / Month-wise) and a donut of total access per folder.
 - **Most played videos:** dotted line chart of the top 3 videos (pink, blue, orange), Date-wise or Day-wise.
 - **Access log:** every folder open, view, play, upload and delete, with folder name, date, time and month (stored in Azure).
@@ -60,12 +61,12 @@ In https://console.cloud.google.com/apis/credentials, the OAuth client must list
 `https://deevangini-dashboard-wotz.azurewebsites.net` under **Authorized JavaScript origins**.
 
 ## Redeploy after changing the code
-Use a new version tag each time (the site currently runs `v7`):
+Use a new version tag each time (the site currently runs `v9`):
 ```powershell
-az acr build -r deevanginiacr8jzc1 -t deevangini-dashboard:v8 --platform linux/amd64 .
+az acr build -r deevanginiacr8jzc1 -t deevangini-dashboard:v10 --platform linux/amd64 .
 ```
 ```powershell
-az webapp config container set -n deevangini-dashboard-wotz -g rg-deevangini-dashboard --container-image-name deevanginiacr8jzc1.azurecr.io/deevangini-dashboard:v8
+az webapp config container set -n deevangini-dashboard-wotz -g rg-deevangini-dashboard --container-image-name deevanginiacr8jzc1.azurecr.io/deevangini-dashboard:v10
 ```
 
 ## Run it on your own computer (optional)
