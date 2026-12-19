@@ -18,6 +18,7 @@ Then open http://localhost:8080 in Chrome or Edge.
 - **Two folders:** Photos and Dancing Queen Videos Deevangini Rathore.
 - **Browse & Upload** (or drag & drop): pick any mix of files; images go to Photos, videos go to Dancing Queen Videos Deevangini Rathore automatically. Duplicates are skipped.
 - **Graphs:** stacked bar chart of folder access, switchable Date-wise / Time-wise / Month-wise, plus a donut of total access per folder.
+- **Most played videos:** dotted line chart of the top 3 videos (pink, blue, orange), Date-wise or Day-wise.
 - **Access log:** every folder open, view, upload and delete, with folder name, date, time and month.
 - **Day / Night mode** switch on the login page and in the sidebar (remembered).
 
@@ -25,3 +26,28 @@ Then open http://localhost:8080 in Chrome or Edge.
 Files are saved inside this browser on this computer (IndexedDB), separately per Google account.
 They are not uploaded to any server, so they won't appear on another device or browser,
 and clearing the browser's site data deletes them.
+
+## Azure deployment
+Live at **https://deevangini-dashboard-wotz.azurewebsites.net** (Azure App Service, Belgium Central).
+That address must be listed under **Authorized JavaScript origins** in the Google OAuth client.
+
+| Resource | Name | Region |
+|---|---|---|
+| Resource group | `rg-deevangini-dashboard` | Belgium Central |
+| Web app (Linux container) | `deevangini-dashboard-wotz` | Belgium Central |
+| App Service plan (B1) | `deevangini-plan` | Belgium Central |
+| Storage account (private) | `deevanginibkpwexdsq`, container `dashboard-backup` | Belgium Central |
+| Container registry | `deevanginiacr8jzc1` | Germany West Central (cloud builds aren't available in Belgium yet) |
+
+The container is `nginx` serving the static files (`Dockerfile`, `nginx.conf`).
+
+**Redeploy after changing the code:**
+```powershell
+az acr build -r deevanginiacr8jzc1 -t deevangini-dashboard:v1 --platform linux/amd64 .
+```
+```powershell
+az webapp restart -n deevangini-dashboard-wotz -g rg-deevangini-dashboard
+```
+
+**Code backup:** a copy of every project file is stored as block blobs in the `dashboard-backup`
+container under a dated folder (first one: `backup-2026-12-19/`). Blob versioning and 7-day soft delete are on.
