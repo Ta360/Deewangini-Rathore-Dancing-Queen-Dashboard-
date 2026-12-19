@@ -32,6 +32,7 @@
   let activityChart = null, shareChart = null, playChart = null;
   let playRange = "date";
   let viewerItem = null;
+  let viewerReport = null; // sends the open video's playback report if it hasn't been sent yet
 
   // ---------- helpers ----------
   const cssVar = (n) => getComputedStyle(root).getPropertyValue(n).trim();
@@ -422,9 +423,52 @@
     if (video) {
       video.muted = false; video.volume = 1;
       const status = (t) => { const s = $("#viewerStatus"); if (s) { s.textContent = t; s.hidden = !t; } };
-      video.addEventListener("playing", () => status(""));
+      const opened = performance.now();
+      let blocked = "", reported = false, startedAt = 0;
+      const report = (outcome) => { // one playback report per viewing, for troubleshooting
+        if (reported) return; reported = true;
+        const v = video, q = v.getVideoPlaybackQuality?.();
+        api("/api/diag", { method: "POST", body: {
+          outcome, file: f.name, size: f.size, type: f.type, blocked,
+          startMs: startedAt ? Math.round(startedAt - opened) : -1, secs: Math.round(performance.now() - opened) / 1000,
+          t: +v.currentTime.toFixed(1), dur: +(v.duration || 0).toFixed(1), paused: v.paused, muted: v.muted, vol: v.volume,
+          ready: v.readyState, net: v.networkState, err: v.error ? `${v.error.code} ${v.error.message || ""}` : "",
+          w: v.videoWidth, h: v.videoHeight, buf: v.buffered.length ? +v.buffered.end(v.buffered.length - 1).toFixed(1) : 0,
+          aud: v.webkitAudioDecodedByteCount ?? -1, vid: v.webkitVideoDecodedByteCount ?? -1,
+          dropped: q?.droppedVideoFrames ?? -1, frames: q?.totalVideoFrames ?? -1,
+          ua: navigator.userAgent, conn: navigator.connection?.effectiveType || "",
+        } }).catch(() => {});
+      };
+      video.addEventListener("playing", () => { status(""); hideTapToPlay(); if (!startedAt) startedAt = performance.now(); });
       video.addEventListener("waiting", () => status("Loading video…"));
-      video.play().catch(() => status("Press ▶ to play."));
+      video.addEventListener("timeupdate", () => { if (video.currentTime > 6) report("ok"); });
+
+      // The browser may refuse to start a video with sound by itself: then show a big button to start it.
+      const tap = document.createElement("button");
+      tap.className = "tap-to-play"; tap.hidden = true; tap.textContent = "▶  Tap to play with sound";
+      $("#viewerBody").appendChild(tap);
+      function hideTapToPlay() { tap.hidden = true; }
+      tap.addEventListener("click", () => {
+        video.muted = false; video.volume = 1;
+        video.play().then(hideTapToPlay).catch((e) => { blocked += ` tap:${e.name}`; status(`Your browser blocked playback (${e.name}). Use "Open in new tab" below.`); showFallback(); });
+      });
+      video.play().catch((e) => { blocked = e.name; if (e.name === "NotAllowedError") { status(""); tap.hidden = false; } });
+
+      // If nothing has played after 8 seconds, offer the browser's own player or a download.
+      function showFallback() {
+        if ($("#viewerBody .fallback")) return;
+        const box = document.createElement("div");
+        box.className = "fallback small";
+        box.innerHTML = `<span>Video not starting?</span>
+          <a class="btn" href="${esc(f.url)}" target="_blank" rel="noopener">↗ Open in new tab</a>
+          <a class="btn" href="${esc(f.downloadUrl)}">⬇ Download</a>`;
+        $("#viewerBody").appendChild(box);
+      }
+      setTimeout(() => {
+        if (viewerItem !== f || !video.isConnected) return;
+        if (!startedAt) { showFallback(); report(tap.hidden ? "stuck" : "blocked"); }
+      }, 8000);
+      setTimeout(() => { if (video.isConnected && !reported) report(startedAt ? "slow" : (tap.hidden ? "stuck" : "blocked")); }, 20000);
       // count one play per viewing; a replay after the video ends counts again
       let counted = false;
       video.addEventListener("play", async () => {
@@ -436,11 +480,16 @@
       video.addEventListener("ended", () => (counted = false));
       // Some formats (.avi, .mts, .flv, .wmv…) are stored fine but browsers can't play them.
       video.addEventListener("error", () => {
+        report("error");
+        const ext = extOf(f.name).toUpperCase();
+        const common = ["MP4", "M4V", "MOV", "WEBM", "OGV", "OGG"].includes(ext);
         $("#viewerBody").innerHTML = `<div class="unplayable">
-          <p><b>This video is saved, but your browser can't play the "${esc(extOf(f.name).toUpperCase())}" format.</b></p>
-          <p class="muted small">Download it and open it in a video player such as VLC, or convert it to MP4 and upload that.</p>
-          <a class="btn primary" href="${esc(f.downloadUrl)}">⬇ Download ${esc(f.name)}</a></div>`;
+          <p><b>${common ? "This video couldn't be played in this page." : `This video is saved, but your browser can't play the "${esc(ext)}" format.`}</b></p>
+          <p class="muted small">${common ? "Try your browser's own player, or download it." : "Download it and open it in a video player such as VLC, or convert it to MP4 and upload that."}</p>
+          ${common ? `<a class="btn primary" href="${esc(f.url)}" target="_blank" rel="noopener">↗ Open in new tab</a> ` : ""}
+          <a class="btn${common ? "" : " primary"}" href="${esc(f.downloadUrl)}">⬇ Download ${esc(f.name)}</a></div>`;
       });
+      viewerReport = () => report(startedAt ? "closed" : "closed-before-start");
     }
     await logAccess(f.folder, "view", f.name);
     refreshStats();
@@ -448,6 +497,7 @@
   // Stop the video and free its connection; then let the thumbnail job continue.
   function releaseViewer() {
     const v = $("#viewerBody video");
+    if (viewerReport) { try { viewerReport(); } catch {} viewerReport = null; }
     if (v) { v.pause(); v.removeAttribute("src"); v.load(); }
     $("#viewerBody").innerHTML = "";
     thumbJob.paused = false;

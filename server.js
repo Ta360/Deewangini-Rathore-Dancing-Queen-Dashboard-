@@ -252,6 +252,22 @@ app.delete("/api/files/*", auth, wrap(async (req, res) => {
 }));
 
 app.get("/api/activity", auth, wrap(async (req, res) => res.json(await readActivity(req.prefix))));
+// Playback report from the viewer (what the browser did with a video), kept per month for troubleshooting.
+app.post("/api/diag", auth, wrap(async (req, res) => {
+  const d = req.body || {};
+  const clean = {};
+  for (const [k, v] of Object.entries(d).slice(0, 30)) {
+    if (/^[a-zA-Z]{1,24}$/.test(k) && ["string", "number", "boolean"].includes(typeof v))
+      clean[k] = typeof v === "string" ? v.slice(0, 300) : v;
+  }
+  clean.ts = Date.now();
+  const blob = container.getAppendBlobClient(`${req.prefix}/diag/${monthKey(new Date())}.jsonl`);
+  await blob.createIfNotExists({ blobHTTPHeaders: { blobContentType: "application/x-ndjson" } });
+  const line = Buffer.from(JSON.stringify(clean) + "\n", "utf8");
+  await blob.appendBlock(line, line.length);
+  res.json({ ok: true });
+}));
+
 app.post("/api/activity", auth, wrap(async (req, res) => {
   const { folder, action, file = "" } = req.body || {};
   if (!FOLDERS.has(folder) || !ACTIONS.has(action) || action === "upload" || action === "delete")
