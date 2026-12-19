@@ -12,6 +12,7 @@ Live: **https://deevangini-dashboard-wotz.azurewebsites.net** (Azure App Service
   After each upload, a report lists every file and whether it was saved, skipped or failed (and why).
   Formats the browser can't play (e.g. AVI, MTS, FLV) are still stored and can be downloaded from the viewer.
 - **Moves old browser files to Azure:** files saved by the earlier version (inside one browser) are offered for upload with one click.
+- **Video thumbnails:** the folder shows still images (made in the browser, stored in Azure) instead of live video players, so a video you open plays at once with sound even with many videos.
 - **Graphs:** stacked bar chart of folder access (Date-wise / Time-wise / Month-wise) and a donut of total access per folder.
 - **Most played videos:** dotted line chart of the top 3 videos (pink, blue, orange), Date-wise or Day-wise.
 - **Access log:** every folder open, view, play, upload and delete, with folder name, date, time and month (stored in Azure).
@@ -26,7 +27,7 @@ Browser ──Google sign-in──▶ server.js (Node, in a container on App Ser
 ```
 - `public/` — the web page (`index.html`, `app.js`, `styles.css`, `config.js`).
 - `server.js` — sign-in check, file list, upload links, activity log (one append blob per month).
-- Storage layout: `media/u-<account hash>/media/{photos|videos}/<id>.<ext>` and `media/u-<account hash>/activity/YYYY-MM.jsonl`.
+- Storage layout: `media/u-<account hash>/media/{photos|videos}/<id>.<ext>` and `media/u-<account hash>/activity/YYYY-MM.jsonl`; thumbnails in `media/u-<account hash>/thumbs/`.
 
 ## Azure resources
 | Resource | Name | Region |
@@ -58,12 +59,12 @@ In https://console.cloud.google.com/apis/credentials, the OAuth client must list
 `https://deevangini-dashboard-wotz.azurewebsites.net` under **Authorized JavaScript origins**.
 
 ## Redeploy after changing the code
-Use a new version tag each time (the site currently runs `v3`):
+Use a new version tag each time (the site currently runs `v4`):
 ```powershell
-az acr build -r deevanginiacr8jzc1 -t deevangini-dashboard:v4 --platform linux/amd64 .
+az acr build -r deevanginiacr8jzc1 -t deevangini-dashboard:v5 --platform linux/amd64 .
 ```
 ```powershell
-az webapp config container set -n deevangini-dashboard-wotz -g rg-deevangini-dashboard --container-image-name deevanginiacr8jzc1.azurecr.io/deevangini-dashboard:v4
+az webapp config container set -n deevangini-dashboard-wotz -g rg-deevangini-dashboard --container-image-name deevanginiacr8jzc1.azurecr.io/deevangini-dashboard:v5
 ```
 
 ## Run it on your own computer (optional)

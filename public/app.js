@@ -327,6 +327,68 @@
     });
   }
 
+  // ---------- video thumbnails ----------
+  // Browsers allow only ~6 connections to one address, so the folder must NOT contain a live <video> per file
+  // (with dozens of videos the one you open never gets a connection). Tiles show small JPEG thumbnails instead.
+  function captureFrame(src, { crossOrigin = false, timeoutMs = 25000 } = {}) {
+    return new Promise((resolve, reject) => {
+      const v = document.createElement("video");
+      let done = false;
+      const finish = (err, blob) => {
+        if (done) return; done = true; clearTimeout(timer);
+        v.removeAttribute("src"); v.load(); // release the connection
+        err ? reject(err) : resolve(blob);
+      };
+      const timer = setTimeout(() => finish(new Error("timeout")), timeoutMs);
+      v.muted = true; v.preload = "auto"; v.playsInline = true;
+      if (crossOrigin) v.crossOrigin = "anonymous";
+      v.addEventListener("loadedmetadata", () => { v.currentTime = Math.min(2, (v.duration || 10) * 0.1); });
+      v.addEventListener("seeked", () => {
+        try {
+          const w = 480, h = Math.round((v.videoHeight / v.videoWidth) * w) || 270;
+          const c = document.createElement("canvas"); c.width = w; c.height = h;
+          c.getContext("2d").drawImage(v, 0, 0, w, h);
+          c.toBlob((b) => (b ? finish(null, b) : finish(new Error("no frame"))), "image/jpeg", 0.75);
+        } catch (e) { finish(e); }
+      });
+      v.addEventListener("error", () => finish(new Error("cannot decode")));
+      thumbJob.cancel = () => finish(new Error("cancelled"));
+      v.src = src;
+    });
+  }
+  async function saveThumb(fileId, jpeg) {
+    const { uploadUrl } = await api("/api/thumbs", { method: "POST", body: { id: fileId } });
+    const res = await fetch(uploadUrl, { method: "PUT", body: jpeg, headers: { "x-ms-blob-type": "BlockBlob", "Content-Type": "image/jpeg" } });
+    if (!res.ok) throw new Error(`thumbnail upload HTTP ${res.status}`);
+  }
+  function setTileThumb(fileId, url) {
+    const tile = document.querySelector(`.tile[data-id="${CSS.escape(fileId)}"]`);
+    if (tile) tile.querySelector(".thumb").outerHTML = `<img class="thumb" src="${esc(url)}" alt="">`;
+  }
+
+  // Background job: make thumbnails for videos that don't have one yet, one at a time.
+  const thumbJob = { running: false, paused: false, failed: new Set(), cancel: null };
+  async function runThumbJob() {
+    if (thumbJob.running) return;
+    thumbJob.running = true;
+    try {
+      while (true) {
+        if (thumbJob.paused || document.hidden) { await sleep(1000); continue; }
+        const f = files.find((x) => x.folder === "videos" && !x.thumbUrl && !thumbJob.failed.has(x.id));
+        if (!f) break;
+        try {
+          const jpeg = await captureFrame(f.url, { crossOrigin: true });
+          await saveThumb(f.id, jpeg);
+          f.thumbUrl = URL.createObjectURL(jpeg);
+          setTileThumb(f.id, f.thumbUrl);
+        } catch (e) {
+          if (e.message === "cancelled") continue; // a video was opened; retry this one later
+          thumbJob.failed.add(f.id);
+        }
+      }
+    } finally { thumbJob.running = false; }
+  }
+
   // ---------- folder grid ----------
   function renderFolder(key) {
     $("#folderTitle").textContent = `📁 ${FOLDERS[key].name}`;
@@ -336,22 +398,33 @@
     const grid = $("#grid"); grid.innerHTML = "";
     for (const f of list) {
       const tile = document.createElement("button");
-      tile.className = "tile"; tile.title = `${f.name} · ${fmtSize(f.size)} · added ${fmtDate(f.addedAt)}`;
+      tile.className = "tile"; tile.dataset.id = f.id;
+      tile.title = `${f.name} · ${fmtSize(f.size)} · added ${fmtDate(f.addedAt)}`;
       tile.innerHTML = key === "photos"
         ? `<img src="${esc(f.url)}" alt="" loading="lazy"><div class="cap">${esc(f.name)}</div>`
-        : `<video src="${esc(f.url)}#t=0.5" preload="metadata" muted></video><div class="play">▶</div><div class="cap">${esc(f.name)}</div>`;
+        : `${f.thumbUrl ? `<img class="thumb" src="${esc(f.thumbUrl)}" alt="" loading="lazy">` : `<div class="thumb thumb-wait">🎬</div>`}
+           <div class="play">▶</div><div class="cap">${esc(f.name)}</div>`;
       tile.addEventListener("click", () => openViewer(f));
       grid.appendChild(tile);
     }
+    if (key === "videos") runThumbJob();
   }
 
   async function openViewer(f) {
     viewerItem = f;
+    thumbJob.paused = true; thumbJob.cancel?.(); // give the opened video every connection
     $("#viewerName").textContent = `${f.name} (${fmtSize(f.size)})`;
-    $("#viewerBody").innerHTML = f.folder === "photos" ? `<img src="${esc(f.url)}" alt="">` : `<video src="${esc(f.url)}" controls autoplay></video>`;
+    $("#viewerBody").innerHTML = f.folder === "photos"
+      ? `<img src="${esc(f.url)}" alt="">`
+      : `<video src="${esc(f.url)}" controls playsinline preload="auto"></video><div class="viewer-status small muted" id="viewerStatus">Loading video…</div>`;
     $("#viewer").showModal();
     const video = $("#viewerBody video");
     if (video) {
+      video.muted = false; video.volume = 1;
+      const status = (t) => { const s = $("#viewerStatus"); if (s) { s.textContent = t; s.hidden = !t; } };
+      video.addEventListener("playing", () => status(""));
+      video.addEventListener("waiting", () => status("Loading video…"));
+      video.play().catch(() => status("Press ▶ to play."));
       // count one play per viewing; a replay after the video ends counts again
       let counted = false;
       video.addEventListener("play", async () => {
@@ -372,9 +445,17 @@
     await logAccess(f.folder, "view", f.name);
     refreshStats();
   }
-  const closeViewer = () => { $("#viewerBody").innerHTML = ""; $("#viewer").close(); };
+  // Stop the video and free its connection; then let the thumbnail job continue.
+  function releaseViewer() {
+    const v = $("#viewerBody video");
+    if (v) { v.pause(); v.removeAttribute("src"); v.load(); }
+    $("#viewerBody").innerHTML = "";
+    thumbJob.paused = false;
+    if (currentView === "videos") runThumbJob();
+  }
+  const closeViewer = () => { releaseViewer(); if ($("#viewer").open) $("#viewer").close(); };
   $("#viewerClose").addEventListener("click", closeViewer);
-  $("#viewer").addEventListener("close", () => ($("#viewerBody").innerHTML = ""));
+  $("#viewer").addEventListener("close", releaseViewer);
   $("#viewerDelete").addEventListener("click", async () => {
     const f = viewerItem;
     if (!f || !confirm(`Delete "${f.name}"? You can ask for it to be restored from Azure within 7 days.`)) return;
@@ -455,6 +536,7 @@
       method: "POST",
       body: { blobId: start.blobId, blockIds, name: file.name, type, folder, sig: `${file.name}|${file.size}|${file.lastModified}` },
     });
+    return start.blobId;
   }
 
   let uploading = false;
@@ -462,6 +544,7 @@
     if (!list.length) return [];
     if (uploading) { toast("Please wait — the current upload is still running."); return []; }
     uploading = true;
+    thumbJob.paused = true; thumbJob.cancel?.(); // keep connections free for the upload
     const existing = new Set(files.map((f) => f.sig).filter(Boolean));
     const results = [];
     const totalBytes = list.reduce((s, f) => s + f.size, 0) || 1;
@@ -486,8 +569,13 @@
         else if (f.size === 0) results.push({ file: f, status: "failed", folder, reason: "The file is empty (0 bytes)." });
         else {
           try {
-            await uploadToAzure(f, folder, (frac) => showProgress(i, f, frac));
+            const blobId = await uploadToAzure(f, folder, (frac) => showProgress(i, f, frac));
             existing.add(sig);
+            if (folder === "videos") { // thumbnail from the local copy: no extra download needed
+              const local = URL.createObjectURL(f);
+              try { await saveThumb(blobId, await captureFrame(local, { timeoutMs: 15000 })); } catch {}
+              URL.revokeObjectURL(local);
+            }
             results.push({ file: f, status: "added", folder });
           } catch (err) {
             console.error("Upload failed:", f.name, err);
@@ -499,6 +587,7 @@
       }
     } finally {
       uploading = false;
+      thumbJob.paused = false;
       removeEventListener("beforeunload", onLeave);
       $("#progressFill").style.width = "100%";
       setTimeout(() => ($("#progress").hidden = true), 900);

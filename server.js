@@ -172,16 +172,25 @@ app.get("/api/me", auth, (req, res) => {
   res.json({ email, name, picture });
 });
 
+// Video thumbnails live at <prefix>/thumbs/<file id>.jpg (small JPEGs made in the browser).
+const VIDEO_ID = /^media\/videos\/[0-9a-f-]{36}\.[a-z0-9]{1,8}$/;
+const thumbName = (prefix, id) => `${prefix}/thumbs/${id}.jpg`;
+
 // List the user's photos and videos, each with a 3-hour view link.
 app.get("/api/files", auth, wrap(async (req, res) => {
+  const thumbs = new Set();
+  for await (const t of container.listBlobsFlat({ prefix: `${req.prefix}/thumbs/` })) thumbs.add(t.name);
   const files = [];
   for await (const b of container.listBlobsFlat({ prefix: `${req.prefix}/media/`, includeMetadata: true })) {
     const [, , folder] = b.name.split("/");
     if (!FOLDERS.has(folder)) continue;
     const md = b.metadata || {};
     const name = md.originalname ? decodeURIComponent(md.originalname) : b.name.split("/").pop();
+    const id = b.name.slice(req.prefix.length + 1);
+    const thumb = thumbName(req.prefix, id);
     files.push({
-      id: b.name.slice(req.prefix.length + 1), folder, name,
+      id, folder, name,
+      thumbUrl: thumbs.has(thumb) ? await sasUrl(thumb, "r", 180) : null,
       size: b.properties.contentLength, type: b.properties.contentType,
       sig: md.sig ? decodeURIComponent(md.sig) : "",
       addedAt: Number(md.uploadedat) || b.properties.createdOn?.getTime() || 0,
@@ -221,6 +230,14 @@ app.post("/api/uploads/complete", auth, wrap(async (req, res) => {
   res.json({ ok: true, size: props.contentLength });
 }));
 
+// A 15-minute link to store the thumbnail of one of the user's videos.
+app.post("/api/thumbs", auth, wrap(async (req, res) => {
+  const id = req.body?.id;
+  if (typeof id !== "string" || !VIDEO_ID.test(id)) return res.status(400).json({ error: "Invalid video." });
+  if (!(await container.getBlobClient(`${req.prefix}/${id}`).exists())) return res.status(404).json({ error: "Video not found." });
+  res.json({ uploadUrl: await sasUrl(thumbName(req.prefix, id), "cw", 15) });
+}));
+
 app.delete("/api/files/*", auth, wrap(async (req, res) => {
   const id = req.params[0];
   const [kind, folder] = id.split("/");
@@ -229,6 +246,7 @@ app.delete("/api/files/*", auth, wrap(async (req, res) => {
   const props = await blob.getProperties();
   const name = props.metadata?.originalname ? decodeURIComponent(props.metadata.originalname) : id.split("/").pop();
   await blob.delete({ deleteSnapshots: "include" });
+  await container.getBlobClient(thumbName(req.prefix, id)).deleteIfExists();
   await appendActivity(req.prefix, { ts: Date.now(), folder, action: "delete", file: name });
   res.json({ ok: true });
 }));
