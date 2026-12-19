@@ -1,0 +1,19 @@
+{
+  "name": "deevangini-dashboard",
+  "version": "3.0.0",
+  "private": true,
+  "description": "Dancer Queen Deevangini Rathore media dashboard (Azure Blob Storage + Google sign-in)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@azure/identity": "^4.5.0",
+    "@azure/storage-blob": "^12.26.0",
+    "express": "^4.21.2",
+    "google-auth-library": "^9.15.0"
+  }
+}

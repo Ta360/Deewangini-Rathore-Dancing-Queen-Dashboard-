@@ -8,27 +8,32 @@
   const IMAGE_EXT = ["jpg", "jpeg", "jfif", "pjpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif", "svg", "tif", "tiff", "ico"];
   const VIDEO_EXT = ["mp4", "m4v", "mov", "qt", "webm", "mkv", "avi", "wmv", "asf", "3gp", "3g2", "mpeg", "mpg", "mpe", "m2v",
     "mts", "m2ts", "ts", "mod", "tod", "vob", "flv", "f4v", "ogv", "mxf", "divx", "rm", "rmvb", "hevc", "h264", "h265", "dv"];
+  const MIME_BY_EXT = {
+    mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", qt: "video/quicktime", webm: "video/webm", mkv: "video/x-matroska",
+    avi: "video/x-msvideo", wmv: "video/x-ms-wmv", "3gp": "video/3gpp", "3g2": "video/3gpp2", mpeg: "video/mpeg", mpg: "video/mpeg",
+    mts: "video/mp2t", m2ts: "video/mp2t", ts: "video/mp2t", flv: "video/x-flv", ogv: "video/ogg",
+    jpg: "image/jpeg", jpeg: "image/jpeg", jfif: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp",
+    bmp: "image/bmp", heic: "image/heic", heif: "image/heif", avif: "image/avif", svg: "image/svg+xml", tif: "image/tiff", tiff: "image/tiff",
+  };
   const ACTION_LABEL = { open: "Opened folder", upload: "Uploaded", view: "Viewed", play: "Played", delete: "Deleted" };
   const PLAY_COLORS = ["--pink", "--blue", "--orange"];
   const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  const PARALLEL_BLOCKS = 3;
 
   const $ = (s) => document.querySelector(s);
   const $$ = (s) => [...document.querySelectorAll(s)];
   const root = document.documentElement;
 
-  let db = null;
   let user = null;
+  let files = [];      // from Azure
+  let activity = [];   // from Azure
   let currentView = "overview";
   let range = "day";
-  let activityChart = null;
-  let shareChart = null;
-  let playChart = null;
+  let activityChart = null, shareChart = null, playChart = null;
   let playRange = "date";
-  let objectUrls = [];
   let viewerItem = null;
 
   // ---------- helpers ----------
-  const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
   const cssVar = (n) => getComputedStyle(root).getPropertyValue(n).trim();
   const fmtSize = (b) => {
     if (!b) return "0 B";
@@ -40,11 +45,26 @@
   const fmtTime = (ts) => new Date(ts).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
   const fmtMonth = (ts) => new Date(ts).toLocaleDateString(undefined, { month: "long", year: "numeric" });
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const extOf = (name) => (name.includes(".") ? name.split(".").pop().toLowerCase() : "");
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   let toastTimer;
   function toast(msg, ms = 3500) {
     const t = $("#toast"); t.textContent = msg; t.hidden = false;
     clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), ms);
+  }
+
+  // ---------- server API ----------
+  async function api(path, { method = "GET", body } = {}) {
+    const res = await fetch(path, {
+      method, credentials: "same-origin",
+      headers: { "X-Requested-With": "dq-dashboard", ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && path !== "/api/me") { toast("Your session ended. Please sign in again."); setTimeout(() => location.reload(), 1500); }
+    if (!res.ok) throw Object.assign(new Error(data.error || `Server error ${res.status}`), { status: res.status });
+    return data;
   }
 
   // ---------- theme (day / night) ----------
@@ -57,94 +77,61 @@
   $$("[data-theme-set]").forEach((b) => b.addEventListener("click", () => applyTheme(b.dataset.themeSet)));
   applyTheme(localStorage.getItem("dq-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
 
-  // ---------- IndexedDB ----------
-  function openDB() {
-    return new Promise((res, rej) => {
-      const r = indexedDB.open("dq-dashboard", 1);
-      r.onupgradeneeded = () => {
-        const d = r.result;
-        d.createObjectStore("files", { keyPath: "id" }).createIndex("owner", "owner");
-        d.createObjectStore("access", { keyPath: "id", autoIncrement: true }).createIndex("owner", "owner");
-      };
-      r.onsuccess = () => res(r.result);
-      r.onerror = () => rej(r.error);
-    });
-  }
-  const P = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
-  const store = (name, mode = "readonly") => db.transaction(name, mode).objectStore(name);
-  // Resolves only once the data is really written (the transaction committed), not just queued.
-  const putCommitted = (name, value) => new Promise((res, rej) => {
-    const tx = db.transaction(name, "readwrite");
-    tx.objectStore(name).put(value);
-    tx.oncomplete = () => res();
-    tx.onerror = () => rej(tx.error);
-    tx.onabort = () => rej(tx.error || new Error("Saving was cancelled by the browser"));
-  });
-  const getAll = (name) => P(store(name).index("owner").getAll(user.email));
-
-  async function logAccess(folder, action, file = "") {
-    await P(store("access", "readwrite").add({ owner: user.email, folder, action, file, ts: Date.now() }));
-  }
-
   // ---------- Google login ----------
-  function decodeJwt(token) {
-    const b64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-    const json = decodeURIComponent(atob(b64).split("").map((c) => "%" + c.charCodeAt(0).toString(16).padStart(2, "0")).join(""));
-    return JSON.parse(json);
-  }
-
-  function showLogin() {
+  function showLogin(message) {
     $("#appView").hidden = true;
     $("#loginView").hidden = false;
-    if (CFG.GOOGLE_CLIENT_ID) {
-      const init = () => {
-        google.accounts.id.initialize({ client_id: CFG.GOOGLE_CLIENT_ID, callback: onGoogleCredential, auto_select: false });
-        google.accounts.id.renderButton($("#gBtn"), { theme: root.dataset.theme === "dark" ? "filled_black" : "outline", size: "large", shape: "pill", text: "signin_with" });
-      };
-      if (window.google?.accounts?.id) init();
-      else {
-        const s = document.createElement("script");
-        s.src = "https://accounts.google.com/gsi/client"; s.async = true; s.onload = init;
-        s.onerror = () => toast("Could not load Google Sign-In. Check your internet connection.");
-        document.head.appendChild(s);
-      }
-    } else {
-      $("#setupNote").hidden = false;
-      $("#previewBtn").hidden = !CFG.ALLOW_LOCAL_PREVIEW;
+    if (message) { $("#setupNote").innerHTML = esc(message); $("#setupNote").hidden = false; }
+    const init = () => {
+      google.accounts.id.initialize({ client_id: CFG.GOOGLE_CLIENT_ID, callback: onGoogleCredential, auto_select: false });
+      google.accounts.id.renderButton($("#gBtn"), { theme: root.dataset.theme === "dark" ? "filled_black" : "outline", size: "large", shape: "pill", text: "signin_with" });
+    };
+    if (window.google?.accounts?.id) init();
+    else {
+      const s = document.createElement("script");
+      s.src = "https://accounts.google.com/gsi/client"; s.async = true; s.onload = init;
+      s.onerror = () => toast("Could not load Google Sign-In. Check your internet connection.");
+      document.head.appendChild(s);
     }
   }
 
-  function onGoogleCredential(resp) {
-    const p = decodeJwt(resp.credential);
-    startSession({ name: p.name, email: p.email, picture: p.picture, provider: "google" });
+  async function onGoogleCredential(resp) {
+    try {
+      user = await api("/api/login", { method: "POST", body: { credential: resp.credential } });
+      $("#setupNote").hidden = true;
+      enterApp();
+    } catch (e) {
+      $("#setupNote").innerHTML = `<strong>Sign-in refused.</strong> ${esc(e.message)}`;
+      $("#setupNote").hidden = false;
+    }
   }
 
-  $("#previewBtn").addEventListener("click", () =>
-    startSession({ name: "Local preview", email: "local-preview", picture: "", provider: "local" }));
-
-  function startSession(u) {
-    user = { ...u, exp: Date.now() + 7 * 24 * 3600 * 1000 };
-    localStorage.setItem("dq-user", JSON.stringify(user));
-    enterApp();
-  }
-
-  $("#logoutBtn").addEventListener("click", () => {
+  $("#logoutBtn").addEventListener("click", async () => {
     if (window.google?.accounts?.id) google.accounts.id.disableAutoSelect();
-    localStorage.removeItem("dq-user");
-    user = null;
+    await api("/api/logout", { method: "POST" }).catch(() => {});
     location.reload();
   });
+
+  // ---------- data ----------
+  async function loadData() {
+    [files, activity] = await Promise.all([api("/api/files"), api("/api/activity")]);
+  }
+  async function logAccess(folder, action, file = "") {
+    try { activity.push(await api("/api/activity", { method: "POST", body: { folder, action, file } })); }
+    catch (e) { console.warn("Could not record activity", e); }
+  }
 
   // ---------- dashboard ----------
   async function enterApp() {
     $("#loginView").hidden = true;
     $("#appView").hidden = false;
     $("#userName").textContent = user.name;
-    $("#userEmail").textContent = user.provider === "google" ? user.email : "Not signed in with Google";
+    $("#userEmail").textContent = user.email;
     const pic = $("#userPic");
     if (user.picture) { pic.src = user.picture; pic.referrerPolicy = "no-referrer"; } else pic.removeAttribute("src");
-    if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+    try { await loadData(); } catch (e) { toast(`Could not load your files: ${e.message}`, 8000); }
     await showView("overview", false);
+    checkBrowserFiles();
   }
 
   async function showView(view, log = true) {
@@ -155,44 +142,39 @@
     $("#pageSub").textContent = view === "overview" ? "Overview" : `Folder: ${FOLDERS[view].name}`;
     if (view !== "overview") {
       if (log) await logAccess(view, "open");
-      await renderFolder(view);
+      renderFolder(view);
     }
-    await refreshStats();
+    refreshStats();
   }
 
   $$(".nav-item").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
   $$("[data-open]").forEach((b) => b.addEventListener("click", () => showView(b.dataset.open)));
 
-  async function refreshStats() {
-    const [files, access] = await Promise.all([getAll("files"), getAll("access")]);
+  function refreshStats() {
     for (const key of Object.keys(FOLDERS)) {
       const list = files.filter((f) => f.folder === key);
       $(`#count-${key}`).textContent = list.length;
       $(`#navCount-${key}`).textContent = list.length;
       $(`#unit-${key}`).textContent = list.length === 1 ? "file" : "files";
       $(`#size-${key}`).textContent = fmtSize(list.reduce((s, f) => s + f.size, 0));
-      const lastOpen = access.filter((a) => a.folder === key && a.action === "open").pop();
+      const lastOpen = activity.filter((a) => a.folder === key && a.action === "open").pop();
       $(`#last-${key}`).textContent = lastOpen ? `Last opened ${fmtDate(lastOpen.ts)}, ${fmtTime(lastOpen.ts)}` : "Never opened";
     }
-    renderLog(access);
-    renderCharts(access);
-    if (navigator.storage?.estimate) {
-      const { usage = 0, quota = 0 } = await navigator.storage.estimate();
-      $("#storageBar").style.width = quota ? `${Math.min(100, (usage / quota) * 100)}%` : "0";
-      $("#storageText").textContent = `${fmtSize(usage)} of ${fmtSize(quota)} available to this browser`;
-    }
+    renderLog();
+    renderCharts();
+    const total = files.reduce((s, f) => s + f.size, 0);
+    $("#storageBar").style.width = total ? "100%" : "0";
+    $("#storageText").textContent = `${fmtSize(total)} in ${files.length} file${files.length === 1 ? "" : "s"}, stored in Azure (Belgium Central)`;
   }
 
   // ---------- access log ----------
-  let lastAccess = [];
-  function renderLog(access = lastAccess) {
-    lastAccess = access;
+  function renderLog() {
     const filter = $("#logFilter").value;
-    const rows = access.filter((a) => filter === "all" || a.folder === filter).slice(-200).reverse();
+    const rows = activity.filter((a) => FOLDERS[a.folder] && (filter === "all" || a.folder === filter)).slice(-200).reverse();
     $("#logBody").innerHTML = rows.length
       ? rows.map((a) => `<tr>
           <td><span class="dot" style="background:${cssVar(FOLDERS[a.folder].cssVar)}"></span>${FOLDERS[a.folder].name}</td>
-          <td>${ACTION_LABEL[a.action] || a.action}</td>
+          <td>${ACTION_LABEL[a.action] || esc(a.action)}</td>
           <td class="file" title="${esc(a.file)}">${esc(a.file || "—")}</td>
           <td>${fmtDate(a.ts)}</td><td>${fmtTime(a.ts)}</td><td>${fmtMonth(a.ts)}</td></tr>`).join("")
       : `<tr><td colspan="6" class="muted">No activity yet. Open a folder or upload files to start tracking.</td></tr>`;
@@ -234,9 +216,9 @@
     return { labels: labels.map((l) => l.label), data };
   }
 
-  function renderCharts(access = lastAccess) {
+  function renderCharts() {
     if (!window.Chart || $("#view-overview").hidden) return;
-    lastAccess = access;
+    const access = activity;
     const text = cssVar("--muted"), grid = cssVar("--grid"), surface = cssVar("--surface");
     const { labels, data } = buckets(access);
     $("#chartHint").textContent = {
@@ -346,29 +328,27 @@
   }
 
   // ---------- folder grid ----------
-  async function renderFolder(key) {
-    objectUrls.forEach(URL.revokeObjectURL); objectUrls = [];
+  function renderFolder(key) {
     $("#folderTitle").textContent = `📁 ${FOLDERS[key].name}`;
     $("#folderTitle").style.color = cssVar(FOLDERS[key].cssVar);
-    const files = (await getAll("files")).filter((f) => f.folder === key).sort((a, b) => b.addedAt - a.addedAt);
-    $("#emptyMsg").hidden = files.length > 0;
+    const list = files.filter((f) => f.folder === key).sort((a, b) => b.addedAt - a.addedAt);
+    $("#emptyMsg").hidden = list.length > 0;
     const grid = $("#grid"); grid.innerHTML = "";
-    for (const f of files) {
-      const url = URL.createObjectURL(f.blob); objectUrls.push(url);
+    for (const f of list) {
       const tile = document.createElement("button");
       tile.className = "tile"; tile.title = `${f.name} · ${fmtSize(f.size)} · added ${fmtDate(f.addedAt)}`;
       tile.innerHTML = key === "photos"
-        ? `<img src="${url}" alt="" loading="lazy"><div class="cap">${esc(f.name)}</div>`
-        : `<video src="${url}#t=0.5" preload="metadata" muted></video><div class="play">▶</div><div class="cap">${esc(f.name)}</div>`;
-      tile.addEventListener("click", () => openViewer(f, url));
+        ? `<img src="${esc(f.url)}" alt="" loading="lazy"><div class="cap">${esc(f.name)}</div>`
+        : `<video src="${esc(f.url)}#t=0.5" preload="metadata" muted></video><div class="play">▶</div><div class="cap">${esc(f.name)}</div>`;
+      tile.addEventListener("click", () => openViewer(f));
       grid.appendChild(tile);
     }
   }
 
-  async function openViewer(f, url) {
+  async function openViewer(f) {
     viewerItem = f;
     $("#viewerName").textContent = `${f.name} (${fmtSize(f.size)})`;
-    $("#viewerBody").innerHTML = f.folder === "photos" ? `<img src="${url}" alt="">` : `<video src="${url}" controls autoplay></video>`;
+    $("#viewerBody").innerHTML = f.folder === "photos" ? `<img src="${esc(f.url)}" alt="">` : `<video src="${esc(f.url)}" controls autoplay></video>`;
     $("#viewer").showModal();
     const video = $("#viewerBody video");
     if (video) {
@@ -381,12 +361,12 @@
         refreshStats();
       });
       video.addEventListener("ended", () => (counted = false));
-      // Some formats (.avi, .mts, .flv, .wmv…) are saved fine but browsers can't play them.
+      // Some formats (.avi, .mts, .flv, .wmv…) are stored fine but browsers can't play them.
       video.addEventListener("error", () => {
         $("#viewerBody").innerHTML = `<div class="unplayable">
-          <p><b>This video is saved, but your browser can't play the "${esc(f.name.split(".").pop().toUpperCase())}" format.</b></p>
+          <p><b>This video is saved, but your browser can't play the "${esc(extOf(f.name).toUpperCase())}" format.</b></p>
           <p class="muted small">Download it and open it in a video player such as VLC, or convert it to MP4 and upload that.</p>
-          <a class="btn primary" href="${url}" download="${esc(f.name)}">⬇ Download ${esc(f.name)}</a></div>`;
+          <a class="btn primary" href="${esc(f.downloadUrl)}">⬇ Download ${esc(f.name)}</a></div>`;
       });
     }
     await logAccess(f.folder, "view", f.name);
@@ -396,34 +376,35 @@
   $("#viewerClose").addEventListener("click", closeViewer);
   $("#viewer").addEventListener("close", () => ($("#viewerBody").innerHTML = ""));
   $("#viewerDelete").addEventListener("click", async () => {
-    if (!viewerItem || !confirm(`Delete "${viewerItem.name}" from the dashboard? This cannot be undone.`)) return;
-    await P(store("files", "readwrite").delete(viewerItem.id));
-    await logAccess(viewerItem.folder, "delete", viewerItem.name);
-    closeViewer();
-    await renderFolder(viewerItem.folder);
-    await refreshStats();
-    toast("File deleted.");
+    const f = viewerItem;
+    if (!f || !confirm(`Delete "${f.name}"? You can ask for it to be restored from Azure within 7 days.`)) return;
+    try {
+      await api(`/api/files/${f.id.split("/").map(encodeURIComponent).join("/")}`, { method: "DELETE" });
+      closeViewer();
+      await loadData();
+      renderFolder(f.folder);
+      refreshStats();
+      toast("File deleted.");
+    } catch (e) { toast(`Could not delete: ${e.message}`, 6000); }
   });
 
   // ---------- browse & upload ----------
   const fileInput = $("#fileInput");
+  fileInput.accept = ["image/*", "video/*", ...IMAGE_EXT.map((e) => "." + e), ...VIDEO_EXT.map((e) => "." + e)].join(",");
   const browse = () => { fileInput.value = ""; fileInput.click(); };
   $("#browseBtn").addEventListener("click", browse);
   $("#dropBrowse").addEventListener("click", browse);
   $("#folderBrowse").addEventListener("click", browse);
-  fileInput.addEventListener("change", () => handleFiles(fileInput.files));
+  fileInput.addEventListener("change", () => handleFiles([...fileInput.files]));
 
   const dz = $("#dropZone");
   ["dragenter", "dragover"].forEach((e) => document.addEventListener(e, (ev) => { if (user) { ev.preventDefault(); dz.classList.add("over"); } }));
   ["dragleave", "drop"].forEach((e) => document.addEventListener(e, (ev) => { ev.preventDefault(); if (e === "drop" || !ev.relatedTarget) dz.classList.remove("over"); }));
-  document.addEventListener("drop", (ev) => { if (user && ev.dataTransfer?.files?.length) handleFiles(ev.dataTransfer.files); });
-
-  // Let the Windows/Mac file picker show every supported format, even ones the OS doesn't label as video.
-  fileInput.accept = ["image/*", "video/*", ...IMAGE_EXT.map((e) => "." + e), ...VIDEO_EXT.map((e) => "." + e)].join(",");
+  document.addEventListener("drop", (ev) => { if (user && ev.dataTransfer?.files?.length) handleFiles([...ev.dataTransfer.files]); });
 
   function folderFor(file) {
     // The file extension decides first: Windows often reports wrong types (e.g. .ts as a text file, .MTS as a 3D model).
-    const ext = file.name.includes(".") ? file.name.split(".").pop().toLowerCase() : "";
+    const ext = extOf(file.name);
     if (VIDEO_EXT.includes(ext)) return "videos";
     if (IMAGE_EXT.includes(ext)) return "photos";
     if (file.type.startsWith("video/")) return "videos";
@@ -431,54 +412,94 @@
     return null;
   }
 
-  function explainError(err, file) {
+  function explainError(err) {
     const name = err?.name || "";
-    if (name === "QuotaExceededError") return "Not enough browser storage space left for this file.";
-    if (name === "NotReadableError" || name === "NotFoundError" || name === "UnknownError")
+    if (name === "NotReadableError" || name === "NotFoundError")
       return "The file couldn't be read. If it's in OneDrive / Google Drive, right-click it → \"Always keep on this device\", then upload again.";
-    if (file.size === 0) return "The file is empty (0 bytes).";
+    if (name === "TypeError" && /fetch|network/i.test(err.message)) return "Network problem while uploading. Check your internet connection and try again.";
     return err?.message || name || "Unknown error.";
   }
 
+  // Upload one file straight to Azure Blob Storage in 8 MB pieces, several at a time, retrying failed pieces.
+  async function uploadToAzure(file, folder, onProgress) {
+    const start = await api("/api/uploads", { method: "POST", body: { folder, name: file.name, size: file.size } });
+    const blockSize = start.blockSize;
+    const count = Math.ceil(file.size / blockSize);
+    const blockIds = [...Array(count)].map((_, i) => btoa(String(i).padStart(6, "0")));
+    let done = 0, next = 0;
+    async function putBlock(i) {
+      const chunk = file.slice(i * blockSize, Math.min(file.size, (i + 1) * blockSize));
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const res = await fetch(`${start.uploadUrl}&comp=block&blockid=${encodeURIComponent(blockIds[i])}`, { method: "PUT", body: chunk });
+          if (!res.ok) throw new Error(`Azure refused the upload (HTTP ${res.status}).`);
+          return;
+        } catch (e) {
+          if (attempt >= 4) throw e;
+          await sleep(1000 * attempt * attempt);
+        }
+      }
+    }
+    async function worker() {
+      while (next < count) {
+        const i = next++;
+        await putBlock(i);
+        done += Math.min(blockSize, file.size - i * blockSize);
+        onProgress(done / file.size);
+      }
+    }
+    await Promise.all([...Array(Math.min(PARALLEL_BLOCKS, count))].map(worker));
+    const type = file.type && file.type !== "application/octet-stream" && !/^(text|model)\//.test(file.type)
+      ? file.type : (MIME_BY_EXT[extOf(file.name)] || "application/octet-stream");
+    await api("/api/uploads/complete", {
+      method: "POST",
+      body: { blobId: start.blobId, blockIds, name: file.name, type, folder, sig: `${file.name}|${file.size}|${file.lastModified}` },
+    });
+  }
+
   let uploading = false;
-  async function handleFiles(list) {
-    const files = [...list];
-    if (!files.length) return;
-    if (uploading) { toast("Please wait — the current upload is still running."); return; }
+  async function handleFiles(list, { onSaved } = {}) {
+    if (!list.length) return [];
+    if (uploading) { toast("Please wait — the current upload is still running."); return []; }
     uploading = true;
-    const existing = new Set((await getAll("files")).map((f) => f.sig));
-    const results = []; // { name, size, status: added|dup|skipped|failed, folder?, reason? }
+    const existing = new Set(files.map((f) => f.sig).filter(Boolean));
+    const results = [];
+    const totalBytes = list.reduce((s, f) => s + f.size, 0) || 1;
+    let bytesBefore = 0;
     $("#progress").hidden = false;
     $("#uploadReport").hidden = true;
+    const showProgress = (i, f, frac) => {
+      $("#progressText").textContent = `Uploading ${i + 1} of ${list.length} to Azure: ${f.name} — ${Math.round(frac * 100)}% of ${fmtSize(f.size)}`;
+      $("#progressFill").style.width = `${((bytesBefore + frac * f.size) / totalBytes) * 100}%`;
+    };
+    const onLeave = (e) => { e.preventDefault(); e.returnValue = ""; };
+    addEventListener("beforeunload", onLeave);
 
     try {
-      for (let i = 0; i < files.length; i++) {
-        const f = files[i];
-        $("#progressText").textContent = `Saving ${i + 1} of ${files.length}: ${f.name} (${fmtSize(f.size)})`;
-        $("#progressFill").style.width = `${(i / files.length) * 100}%`;
+      for (let i = 0; i < list.length; i++) {
+        const f = list[i];
+        showProgress(i, f, 0);
         const folder = folderFor(f);
-        if (!folder) { results.push({ name: f.name, size: f.size, status: "skipped", reason: "Not a photo or video format." }); continue; }
         const sig = `${f.name}|${f.size}|${f.lastModified}`;
-        if (existing.has(sig)) { results.push({ name: f.name, size: f.size, status: "dup", folder }); continue; }
-        try {
-          if (f.size === 0) throw new Error("The file is empty (0 bytes).");
-          if (navigator.storage?.estimate) {
-            const { usage = 0, quota = 0 } = await navigator.storage.estimate();
-            if (quota && f.size > quota - usage) throw Object.assign(new Error(), { name: "QuotaExceededError" });
+        if (!folder) results.push({ file: f, status: "skipped", reason: "Not a photo or video format." });
+        else if (existing.has(sig)) results.push({ file: f, status: "dup", folder });
+        else if (f.size === 0) results.push({ file: f, status: "failed", folder, reason: "The file is empty (0 bytes)." });
+        else {
+          try {
+            await uploadToAzure(f, folder, (frac) => showProgress(i, f, frac));
+            existing.add(sig);
+            results.push({ file: f, status: "added", folder });
+          } catch (err) {
+            console.error("Upload failed:", f.name, err);
+            results.push({ file: f, status: "failed", folder, reason: explainError(err) });
           }
-          await putCommitted("files", {
-            id: uid(), owner: user.email, folder, name: f.name, type: f.type, size: f.size, sig, blob: f, addedAt: Date.now(),
-          });
-          existing.add(sig);
-          results.push({ name: f.name, size: f.size, status: "added", folder });
-          await logAccess(folder, "upload", f.name);
-        } catch (err) {
-          console.error("Upload failed:", f.name, err);
-          results.push({ name: f.name, size: f.size, status: "failed", folder, reason: explainError(err, f) });
         }
+        if (onSaved && (results.at(-1).status === "added" || results.at(-1).status === "dup")) await onSaved(f);
+        bytesBefore += f.size;
       }
     } finally {
       uploading = false;
+      removeEventListener("beforeunload", onLeave);
       $("#progressFill").style.width = "100%";
       setTimeout(() => ($("#progress").hidden = true), 900);
     }
@@ -491,18 +512,20 @@
     if (count("dup")) parts.push(`${count("dup")} already uploaded`);
     if (count("skipped")) parts.push(`${count("skipped")} skipped`);
     if (count("failed")) parts.push(`${count("failed")} failed`);
-    toast(parts.length ? `Synced: ${parts.join(" · ")}` : "Nothing uploaded.", 6000);
+    toast(parts.length ? `Synced to Azure: ${parts.join(" · ")}` : "Nothing uploaded.", 6000);
     showReport(results);
 
-    if (currentView !== "overview") await renderFolder(currentView);
-    await refreshStats();
+    try { await loadData(); } catch {}
+    if (currentView !== "overview") renderFolder(currentView);
+    refreshStats();
+    return results;
   }
 
   // Per-file report that stays on screen, so it's clear which files did or didn't upload and why.
   function showReport(results) {
     const icon = { added: "✅", dup: "↩️", skipped: "⏭️", failed: "❌" };
     const text = (r) => ({
-      added: `Saved to ${FOLDERS[r.folder].name}`,
+      added: `Saved to ${FOLDERS[r.folder].name} in Azure`,
       dup: `Already in ${FOLDERS[r.folder].name}`,
       skipped: r.reason,
       failed: r.reason,
@@ -513,19 +536,54 @@
     $("#uploadReport").innerHTML = `
       <div class="report-head"><b>Upload result: ${ok} of ${results.length} saved</b>
         <button type="button" class="btn ghost small" id="reportClose">Hide</button></div>
-      <ul>${rows.map((r) => `<li class="r-${r.status}">${icon[r.status]} <span class="r-name" title="${esc(r.name)}">${esc(r.name)}</span>
-        <span class="muted small">${fmtSize(r.size)}</span> — <span class="small">${esc(text(r))}</span></li>`).join("")}</ul>`;
+      <ul>${rows.map((r) => `<li class="r-${r.status}">${icon[r.status]} <span class="r-name" title="${esc(r.file.name)}">${esc(r.file.name)}</span>
+        <span class="muted small">${fmtSize(r.file.size)}</span> — <span class="small">${esc(text(r))}</span></li>`).join("")}</ul>`;
     $("#uploadReport").hidden = false;
     $("#reportClose").addEventListener("click", () => ($("#uploadReport").hidden = true));
   }
 
+  // ---------- move files saved by the old version (inside this browser) up to Azure ----------
+  function openOldDB() {
+    return new Promise((res) => {
+      const r = indexedDB.open("dq-dashboard");
+      r.onupgradeneeded = () => { r.transaction.abort(); res(null); }; // no old data here
+      r.onsuccess = () => res(r.result.objectStoreNames.contains("files") ? r.result : (r.result.close(), null));
+      r.onerror = () => res(null);
+    });
+  }
+  async function checkBrowserFiles() {
+    const db = await openOldDB();
+    if (!db) return;
+    const local = await new Promise((res) => {
+      const q = db.transaction("files").objectStore("files").getAll();
+      q.onsuccess = () => res(q.result.filter((f) => f.owner === user.email));
+      q.onerror = () => res([]);
+    });
+    if (!local.length) { db.close(); return; }
+    const size = local.reduce((s, f) => s + f.size, 0);
+    const banner = $("#migrateBanner");
+    banner.innerHTML = `<div class="report-head"><b>📦 ${local.length} file${local.length > 1 ? "s" : ""} (${fmtSize(size)}) are saved only in this browser.</b>
+      <button type="button" class="btn primary small" id="migrateBtn">Upload them to Azure</button></div>
+      <div class="small muted">They were added with the earlier version of the dashboard. Upload them so they're safe and show up on every device.</div>`;
+    banner.hidden = false;
+    $("#migrateBtn").addEventListener("click", async () => {
+      banner.hidden = true;
+      const asFiles = local.map((f) => new File([f.blob], f.name, { type: f.type, lastModified: Number(f.sig?.split("|")[2]) || Date.now() }));
+      const byFile = new Map(asFiles.map((file, i) => [file, local[i]]));
+      await handleFiles(asFiles, {
+        onSaved: (file) => new Promise((res) => {
+          const tx = db.transaction("files", "readwrite");
+          tx.objectStore("files").delete(byFile.get(file).id);
+          tx.oncomplete = tx.onerror = tx.onabort = () => res();
+        }),
+      });
+      checkBrowserFiles();
+    });
+  }
+
   // ---------- boot ----------
   (async () => {
-    try { db = await openDB(); }
-    catch (e) { document.body.innerHTML = "<p style='padding:2rem'>This browser blocks local storage (IndexedDB). Please use Chrome or Edge.</p>"; return; }
-    const saved = JSON.parse(localStorage.getItem("dq-user") || "null");
-    if (saved && saved.exp > Date.now() && (saved.provider === "google" || (!CFG.GOOGLE_CLIENT_ID && CFG.ALLOW_LOCAL_PREVIEW))) {
-      user = saved; enterApp();
-    } else showLogin();
+    try { user = await api("/api/me"); enterApp(); }
+    catch { showLogin(); }
   })();
 })();

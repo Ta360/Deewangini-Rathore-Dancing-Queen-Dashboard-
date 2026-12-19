@@ -22,11 +22,7 @@
       <p class="subtitle">Indian Lady · Media Dashboard</p>
       <p class="muted">Sign in with your Google account to open the dashboard.</p>
       <div id="gBtn" class="g-btn"></div>
-      <div id="setupNote" class="setup-note" hidden>
-        <strong>Google login is not configured yet.</strong>
-        Add your Google OAuth Client ID in <code>config.js</code> (steps are in README.md).
-      </div>
-      <button id="previewBtn" class="btn ghost" type="button" hidden>Continue in local preview mode</button>
+      <div id="setupNote" class="setup-note" hidden></div>
     </div>
   </section>
 
@@ -82,7 +78,9 @@
 
       <div id="dropZone" class="dropzone">
         <div>⬆️ Drag &amp; drop photos or videos here, or <button class="link" id="dropBrowse" type="button">browse</button>.
-          Photos go to <b>Photos</b>, videos go to <b>Dancing Queen Videos Deevangini Rathore</b> automatically.</div>
+          Photos go to <b>Photos</b>, videos go to <b>Dancing Queen Videos Deevangini Rathore</b> automatically,
+          and everything is stored safely in Azure.</div>
+        <div id="migrateBanner" class="report" hidden></div>
         <div id="progress" class="progress" hidden>
           <div class="progress-bar"><div id="progressFill"></div></div>
           <div id="progressText" class="small"></div>
